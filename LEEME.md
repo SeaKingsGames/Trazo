@@ -65,6 +65,9 @@ Antes hay que tener corrido el SQL de Bocón (`supabase/esquema.sql` del repo de
 - El nivel gratis de Gemini tiene un tope de peticiones por día por proyecto; cuando se acaba, la página dice que se intente más tarde. Los topes exactos se ven en AI Studio.
 - En el nivel gratis, Google puede usar lo que se manda para mejorar sus productos. La página lo avisa en «Preguntas».
 - El freno por hora vive en la memoria de la función: es solo contra ráfagas; el tope real es el del mes. Si activas `FAL_KEY`, pon un tope de gasto en fal.ai.
+- Gemini piensa antes de dibujar y lo que piensa cuenta dentro del tope de tokens: si piensa de más, el SVG llega cortado. Por eso se le pide pensar poco (`thinkingLevel: low`; en los modelos 2.5, `thinkingBudget`). Si un modelo llega cortado o vacío, se prueba el siguiente.
+- La IA tiene 90 s (`TIEMPO_IA` en `api/dibujar.js`); la función, 120 s (`vercel.json`), y la página espera 110 s. Así siempre se contesta y, si la IA falla, el dibujo se devuelve al contador.
+- Si un dibujo falla, en Vercel → **Logs** busca `[dibujar]`: dice qué modelo se usó, cuánto tardó, cuántos tokens pensó y dibujó, y por qué falló (`cortado`, `tiempo`, `agotado`, `error-503`…).
 
 ## Cambiar el estilo
 
