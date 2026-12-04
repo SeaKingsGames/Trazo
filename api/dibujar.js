@@ -113,45 +113,83 @@ function permitido(ip){
 const {limpiar}=require('./_svg');
 
 // ---- proveedores ----
-async function gemini(sistema,pedido,temp,maxTok){
+// Tiempo para la IA, contado desde que llega la petición. Tiene que acabar antes que maxDuration de vercel.json (120 s)
+// y antes de que la página se rinda (110 s): así siempre se contesta y, si falla, el dibujo se devuelve al contador.
+const TIEMPO_IA=90e3,MINIMO_POR_INTENTO=8e3;
+// Gemini piensa antes de dibujar y ese razonamiento cuenta dentro de maxOutputTokens: si piensa de más,
+// el SVG llega cortado o vacío y tarda mucho. Por eso se le pide pensar poco (los 2.5 usan thinkingBudget).
+const pensar=modelo=>/2\.5/.test(modelo)?{thinkingBudget:1024}:{thinkingLevel:'low'};
+const BLOQUEOS=new Set(['SAFETY','PROHIBITED_CONTENT','BLOCKLIST','SPII']);
+const traeSvg=t=>/<svg[\s\S]*<\/svg>/i.test(String(t||''));
+// en Vercel → Logs: por qué falló cada intento (sin datos de la persona)
+const nota=(...x)=>console.log('[dibujar]',...x);
+
+// una petición con el tiempo que queda; si se acaba, se corta y regresa 'tiempo'
+async function llamar(url,opciones,fin){
+  const queda=fin-Date.now();if(queda<MINIMO_POR_INTENTO) return {error:'tiempo'};
+  const corte=new AbortController(),t=setTimeout(()=>corte.abort(),queda);
+  try{const r=await fetch(url,Object.assign({},opciones,{signal:corte.signal}));const j=await r.json().catch(()=>null);return {r,j};}
+  catch(_){return {error:corte.signal.aborted?'tiempo':'red'};}
+  finally{clearTimeout(t);}
+}
+
+async function unGemini(key,modelo,sistema,pedido,temp,maxTok,fin,conPensar){
+  const cfg={temperature:temp,maxOutputTokens:maxTok};if(conPensar) cfg.thinkingConfig=pensar(modelo);
+  const t0=Date.now();
+  const {r,j,error}=await llamar(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelo)}:generateContent`,{
+    method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},
+    body:JSON.stringify({systemInstruction:{parts:[{text:sistema}]},contents:[{role:'user',parts:[{text:pedido}]}],generationConfig:cfg})},fin);
+  const ms=Date.now()-t0;
+  if(error) return {error,ms};
+  if(r.status===400&&conPensar) return {error:'config',ms};
+  if(r.status===429) return {error:'agotado',ms};
+  if(!r.ok) return {error:'error-'+r.status,ms};
+  const c=j&&j.candidates&&j.candidates[0],u=(j&&j.usageMetadata)||{};
+  const gasto=`piensa ${u.thoughtsTokenCount||0} / dibujo ${u.candidatesTokenCount||0} tokens`;
+  if(!c) return {error:j&&j.promptFeedback&&j.promptFeedback.blockReason?'bloqueado':'vacio',ms,gasto};
+  if(BLOQUEOS.has(c.finishReason)) return {error:'bloqueado',ms,gasto};
+  const texto=((c.content&&c.content.parts)||[]).filter(p=>!p.thought).map(p=>p.text||'').join('');
+  // si se acabaron los tokens el SVG llega sin </svg>: eso es falla y se prueba el siguiente modelo
+  if(!traeSvg(texto)) return {error:c.finishReason==='MAX_TOKENS'?'cortado':'sin-dibujo',ms,gasto};
+  return {texto,ms,gasto};
+}
+
+async function gemini(sistema,pedido,temp,maxTok,fin){
   const key=env('GEMINI_API_KEY');if(!key) return {error:'sin-llave'};
   const modelos=(env('GEMINI_MODELOS')||'gemini-flash-latest,gemini-flash-lite-latest').split(',').map(x=>x.trim()).filter(Boolean);
   let ultimo='sin-respuesta';
   for(const modelo of modelos){
-    let r;
-    try{
-      r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelo)}:generateContent`,{
-        method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},
-        body:JSON.stringify({systemInstruction:{parts:[{text:sistema}]},contents:[{role:'user',parts:[{text:pedido}]}],
-          generationConfig:{temperature:temp,maxOutputTokens:maxTok||16000}})});
-    }catch(_){ultimo='red';continue;}
-    if(r.status===429){ultimo='agotado';continue;}
-    if(!r.ok){ultimo='error-'+r.status;continue;}
-    const j=await r.json().catch(()=>null),c=j&&j.candidates&&j.candidates[0];
-    if(!c){ultimo=j&&j.promptFeedback&&j.promptFeedback.blockReason?'bloqueado':'vacio';continue;}
-    const texto=((c.content&&c.content.parts)||[]).filter(p=>!p.thought).map(p=>p.text||'').join('');
-    return {texto,modelo};
+    let g=await unGemini(key,modelo,sistema,pedido,temp,maxTok,fin,true);
+    // si el modelo no acepta cómo se le pide pensar, se repite una vez sin eso
+    if(g.error==='config'){nota(modelo,'no aceptó thinkingConfig, va sin él');g=await unGemini(key,modelo,sistema,pedido,temp,maxTok,fin,false);}
+    if(!g.error){nota('ok',modelo,g.ms+' ms',g.gasto);return {texto:g.texto,modelo};}
+    nota('falló',modelo,g.error,g.ms+' ms',g.gasto||'');ultimo=g.error;
+    if(g.error==='bloqueado'||g.error==='tiempo') break;
   }
   return {error:ultimo};
 }
-async function fal(sistema,pedido,temp,maxTok){
+async function fal(sistema,pedido,temp,maxTok,fin){
   const key=env('FAL_KEY');if(!key) return {error:'sin-llave'};
-  const modelo=env('FAL_MODELO')||'~google/gemini-flash-latest';
-  try{
-    const r=await fetch('https://fal.run/openrouter/router',{method:'POST',headers:{Authorization:'Key '+key,'Content-Type':'application/json'},
-      body:JSON.stringify({model:modelo,system_prompt:sistema,prompt:pedido,temperature:temp,max_tokens:maxTok||16000})});
-    if(!r.ok) return {error:r.status===429?'agotado':'error-'+r.status};
-    const j=await r.json();return {texto:j.output||'',modelo:'fal:'+modelo};
-  }catch(_){return {error:'red'};}
+  const modelo=env('FAL_MODELO')||'~google/gemini-flash-latest',t0=Date.now();
+  const {r,j,error}=await llamar('https://fal.run/openrouter/router',{method:'POST',headers:{Authorization:'Key '+key,'Content-Type':'application/json'},
+    body:JSON.stringify({model:modelo,system_prompt:sistema,prompt:pedido,temperature:temp,max_tokens:maxTok})},fin);
+  const ms=Date.now()-t0;
+  const e=error||(!r.ok?(r.status===429?'agotado':'error-'+r.status):!traeSvg(j&&j.output)?'sin-dibujo':'');
+  if(e){nota('falló','fal:'+modelo,e,ms+' ms');return {error:e};}
+  nota('ok','fal:'+modelo,ms+' ms');return {texto:j.output,modelo:'fal:'+modelo};
 }
 
+const NO_CONTO=' No se contó en tus dibujos del mes.';
 const MENSAJES={
-  agotado:'La IA está muy ocupada o ya se usaron los dibujos de hoy. Intenta en un rato.',
+  agotado:'La IA está muy ocupada o ya se usaron los dibujos de hoy. Intenta en un rato.'+NO_CONTO,
   bloqueado:'Ese dibujo no se puede hacer. Prueba con otra cosa.',
   'sin-llave':'Falta configurar la llave de la IA en Vercel (GEMINI_API_KEY).',
+  tiempo:'La IA tardó demasiado. Intenta otra vez.'+NO_CONTO,
+  cortado:'La IA no alcanzó a terminar el dibujo. Intenta otra vez.'+NO_CONTO,
 };
 
 module.exports=async(req,res)=>{
+  const fin=Date.now()+TIEMPO_IA;
   res.setHeader('Cache-Control','no-store');
   if(!C.configurado()) return res.status(503).json({error:'Faltan las variables de Supabase en Vercel.'});
   const u=await C.usuario(req);if(!u) return res.status(401).json({error:'Entra a tu cuenta para dibujar.',entrar:true});
@@ -186,12 +224,13 @@ module.exports=async(req,res)=>{
   if(!(n>0)) return res.status(429).json({error:pro?`Ya usaste tus ${max} dibujos de este mes. Se renuevan el día 1.`:`Ya usaste tus ${max} dibujos gratis de este mes. Con Bocón Pro tienes ${C.tope(true)} al mes.`,usados:max,tope:max,pro});
   const devolver=()=>C.rpc('bocon_dibujo_devolver',{p_user:u.id,p_mes:mes}).catch(()=>null);
 
-  let g=await gemini(sistema,pedido,temp,maxTok);
-  if(g.error&&g.error!=='bloqueado'){const f=await fal(sistema,pedido,temp,maxTok);if(!f.error) g=f;}
-  if(g.error){await devolver();return res.status(g.error==='agotado'?429:502).json({error:MENSAJES[g.error]||'La IA no respondió. Intenta otra vez.',usados:n-1,tope:max});}
+  let g=await gemini(sistema,pedido,temp,maxTok,fin);
+  if(g.error&&g.error!=='bloqueado'){const f=await fal(sistema,pedido,temp,maxTok,fin);if(!f.error) g=f;}
+  if(g.error){await devolver();return res.status(g.error==='agotado'?429:502).json({error:MENSAJES[g.error]||'La IA no respondió. Intenta otra vez.'+NO_CONTO,usados:n-1,tope:max});}
   const svg=limpiar(g.texto,caja);
-  if(!svg){await devolver();return res.status(502).json({error:'La IA no regresó un dibujo. Intenta otra vez.',usados:n-1,tope:max});}
-  if(modo==='armable'&&!(/id="cabeza"/.test(svg)&&/id="cuerpo"/.test(svg))){await devolver();return res.status(502).json({error:'La IA no separó las piezas del personaje. Intenta otra vez.',usados:n-1,tope:max});}
+  if(!svg){await devolver();nota('no se pudo limpiar el SVG de',g.modelo);return res.status(502).json({error:'La IA no regresó un dibujo. Intenta otra vez.'+NO_CONTO,usados:n-1,tope:max});}
+  if(modo==='armable'&&!(/id="cabeza"/.test(svg)&&/id="cuerpo"/.test(svg))){await devolver();nota('armable sin piezas de',g.modelo);return res.status(502).json({error:'La IA no separó las piezas del personaje. Intenta otra vez.'+NO_CONTO,usados:n-1,tope:max});}
   res.status(200).json({svg,modo,usados:n,tope:max});
 };
 module.exports.CARAS=CARAS;
+module.exports.gemini=gemini;

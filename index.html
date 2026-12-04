@@ -451,7 +451,7 @@ async function pedir(cuerpo){
   const inicio=Date.now();estado('dibujando','Dibujando…');
   if(matchMedia('(max-width:899px)').matches) $('tapete').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth',block:'center'});
   reloj=setInterval(()=>{const s=Math.round((Date.now()-inicio)/1000);$('avisoTexto').textContent=s<4?'Dibujando…':`Dibujando… ${s} s`;},1000);
-  const corte=new AbortController(),limite=setTimeout(()=>corte.abort(),75000);
+  const corte=new AbortController(),limite=setTimeout(()=>corte.abort(),110000); // el servidor contesta antes (api/dibujar.js, TIEMPO_IA)
   try{
     const tok=await token();
     const r=await fetch('/api/dibujar',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+(tok||'')},body:JSON.stringify(cuerpo),signal:corte.signal});
