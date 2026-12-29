@@ -72,3 +72,11 @@ Antes hay que tener corrido el SQL de Bocón (`supabase/esquema.sql` del repo de
 ## Cambiar el estilo
 
 Todo el estilo está en `api/dibujar.js`: `ESTILO` (estampitas), `estiloFondo()` (fondos), `ESTILO_ARMABLE` (personajes armables) y `CARAS` (las otras caras). Si cambias el grosor o el color del contorno, también conviene cambiar el borde blanco de la estampita (`estampita()` en `index.html`).
+
+## Idiomas (español, inglés, francés y portugués)
+
+La página se escribe en español y `idiomas.js` cambia los textos en pantalla según el idioma del navegador o el que la persona elija en el selector (se recuerda en todo seakingsstudios.com). Google siempre lee la versión en español.
+
+- **Para traducir un texto nuevo o cambiado**, agrega una línea en `idiomas-dic.js`: `español | inglés | francés | portugués`. El español debe ir igual que en la página; `{0}`, `{1}` son las partes que cambian. Lo que no esté ahí sale en español.
+- Para probar un idioma: agrega `?lang=en`, `?lang=fr` o `?lang=pt` a la dirección.
+- Al cambiar el diccionario, sube `CACHE` en `sw.js` para que llegue a las apps instaladas.
